@@ -1,0 +1,22 @@
+# Raw and journey-level data: never commit
+*.csv
+!output/tables/*.csv
+*.duckdb
+*.duckdb.wal
+*.rds
+*.parquet
+data/
+
+# R / RStudio
+.Rhistory
+.RData
+.Rproj.user/
+.Renviron
+*.Rproj
+
+# Knitting intermediates
+report/*.tex
+report/*.log
+report/*.aux
+report/*_files/
+report/*_cache/

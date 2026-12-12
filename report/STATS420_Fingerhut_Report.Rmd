@@ -1,0 +1,370 @@
+---
+title: "Early Promotional Exposure and Subsequent Shipment in Fingerhut Customer Journeys"
+subtitle: "A landmark analysis of customer journey event data"
+author: "Ethan Biddle"
+date: "STATS 420 -- UCLA | Fall 2026"
+output:
+  pdf_document:
+    toc: false
+    number_sections: true
+    fig_caption: true
+    keep_tex: false
+geometry: margin=1in
+fontsize: 12pt
+linestretch: 1.05
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{caption}
+  - \usepackage{xcolor}
+  - \captionsetup{font=small, skip=4pt}
+  - \newcommand{\todo}[1]{\textcolor{red}{\textbf{[#1]}}}
+  - \floatplacement{table}{H}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.pos = "H",
+  out.width = "0.85\\linewidth"
+)
+
+library(knitr)
+library(ggplot2)
+```
+
+# Introduction
+
+Retailers issue promotions to move undecided customers toward a purchase, but whether promotions work is difficult to establish from observational records. Promotions are rarely randomized, and customers who receive offers may already be more likely to buy. For Fingerhut, which extends credit to customers with limited or poor credit histories, the timing of a promotion relative to the start of a customer journey is a natural lever for targeting outreach.
+
+This report uses the Fingerhut customer journey event log to study whether an early promotion is associated with a higher probability that an order ships. I frame the comparison as a landmark analysis with the following research question. *Among Fingerhut customer journeys with at least 61 days of follow-up and no shipment in the first 24 hours, what is the effect of receiving at least one promotion within the first 24 hours, compared with none, on the probability of shipment during the subsequent 60 days?*
+
+After adjustment for calendar time and prior customer history, the estimated shipment probability was 18.5% with an early promotion and 12.9% without, a difference of 5.6 percentage points. Alternative adjustment sets and inverse probability weighting gave similar estimates. Because promotions were not randomized and the data contain little customer information, I interpret this as an adjusted association and quantify how strong unmeasured confounding would need to be to explain it away.
+
+# Data
+
+## Data source and structure
+
+Fingerhut is an online retailer that offers credit to customers with limited or poor credit histories [1]. The data are an export of its website event log with a companion event dictionary, containing 64,911,906 records of 28 event types between 3 November 2020 and 20 September 2023. Each record contains customer and account identifiers, an event code and name, a timestamp, and a step number giving the event's position in the customer--account sequence. Events span outreach, credit application, browsing, ordering, account activation, down payment and shipment.
+
+The export has no journey identifier, so I reconstructed journeys as (`account_id`, `customer_id`) pairs, yielding 1,735,767 candidate journeys from 1,665,688 customers. Neither identifier alone defines a sequence, as 68,351 customers hold more than one account and 310 accounts appear under more than one customer. Within each pair, step numbers are consecutive and timestamps are non-decreasing, which supports treating each pair as one time-ordered journey. Repeated event records were retained, and all definitions use presence indicators or first occurrences so that duplicates cannot inflate counts.
+
+## Variables used in the analysis
+
+The unit of analysis is a reconstructed journey, and time zero is its first recorded event (Table 1).
+
+```{r variable-definitions}
+variable_definitions <- data.frame(
+  Variable = c(
+    "Early promotion (A)",
+    "Shipment (Y)",
+    "Prior promotion (H1)",
+    "Prior shipment (H2)",
+    "Journey start month (C)",
+    "First-event pathway"
+  ),
+  Definition = c(
+    "At least one promotion\\_created event before journey start + 24 hours",
+    "First order\\_shipped in [start + 24 hours, start + 61 days)",
+    "A promotion recorded in any earlier journey of the same customer",
+    "A shipment recorded in any earlier journey of the same customer",
+    "Calendar month of the journey's first event",
+    "Grouped type of first event (secondary analysis only)"
+  )
+)
+kable(variable_definitions,
+      caption = "Analysis variables and operational definitions.",
+      align = c("l", "l"), booktabs = TRUE, escape = FALSE)
+```
+
+Two caveats apply. First, `promotion_created` records that Fingerhut issued a promotion, not whether the customer received, opened or used it, so the treatment is recorded issuance, a proxy for exposure. Second, the export contains no customer attributes, so prior history is measured only through the customer's earlier journeys that ended before the current one began.
+
+# Study design
+
+## Causal question and target population
+
+I frame the analysis as an emulation of a two-arm trial in which eligible journeys are assigned at their start to receive at least one promotion within 24 hours or none, then followed for 60 days. The target population is journeys with at least 61 days of follow-up and no shipment in the first 24 hours, since journeys that ship on the first day cannot be affected by an early promotion. The estimand is the average treatment effect on the risk scale in this population.
+
+## Landmark, treatment, comparison, and outcome
+
+A journey is treated if its first `promotion_created` event occurs strictly before 24 hours after its start. The outcome is a first `order_shipped` event in [start + 24 hours, start + 61 days), so every journey is followed for the same 60 days from the landmark. I chose the 24-hour window because exploratory analysis showed that early promotions cluster soon after a journey starts. A 7-day landmark was also examined.
+
+The comparison group includes journeys promoted after the landmark. Excluding them would condition on a post-landmark event that may depend on customer behaviour and would introduce selection bias. Table 2 summarizes eligibility.
+
+```{r eligibility-counts}
+eligibility <- data.frame(
+  Category = c(
+    "Candidate reconstructed journeys",
+    "Eligible for 24-hour landmark analysis",
+    "Excluded: insufficient follow-up",
+    "Excluded: shipment before 24-hour landmark"
+  ),
+  Journeys = c(1735767, 1656327, 79185, 255),
+  Percent = c(100.00, 95.42, 4.56, 0.01)
+)
+kable(eligibility, digits = 2, format.args = list(big.mark = ","),
+      col.names = c("Eligibility category", "Journeys", "% of candidates"),
+      caption = "Journey eligibility and exclusions.", booktabs = TRUE)
+```
+
+## Treatment crossover
+
+Of the 1,110,870 journeys without an early promotion, 671,895 (60.5%) were promoted later in follow-up. The contrast is therefore early promotion versus no early promotion under Fingerhut's usual practice, not ever versus never promoted, and the estimate captures the value of promoting early rather than promoting at all.
+
+# Causal diagram and identification
+
+## Directed acyclic graph
+
+```{r dag, fig.width=7, fig.height=3.4, out.width="0.8\\linewidth", fig.cap="Assumed causal diagram. C = journey start month, H1 = prior promotion, H2 = prior shipment, U = unobserved customer characteristics (purchase intent, creditworthiness, marketing eligibility), A = early promotion, Y = shipment in the following 60 days. The shaded node is unmeasured."}
+nodes <- data.frame(
+  name = c("C", "H1", "H2", "U", "A", "Y"),
+  x = c(0, 1.4, 2.6, 4, 0.6, 3.4),
+  y = c(1, 1.15, 1.15, 1, 0, 0),
+  measured = c(TRUE, TRUE, TRUE, FALSE, TRUE, TRUE)
+)
+edges <- data.frame(
+  from = c("C", "C", "H1", "H1", "H2", "H2", "U", "U", "A"),
+  to   = c("A", "Y", "A", "Y", "A", "Y", "A", "Y", "Y")
+)
+edges <- merge(edges, setNames(nodes[, 1:3], c("from", "x", "y")))
+edges <- merge(edges, setNames(nodes[, 1:3], c("to", "xend", "yend")))
+# shorten arrows so they stop at node edges
+shrink <- 0.2
+len <- with(edges, sqrt((xend - x)^2 + (yend - y)^2))
+edges <- within(edges, {
+  x0 <- x + (xend - x) * shrink / len
+  y0 <- y + (yend - y) * shrink / len
+  x1 <- xend - (xend - x) * shrink / len
+  y1 <- yend - (yend - y) * shrink / len
+})
+
+ggplot() +
+  geom_segment(data = edges,
+               aes(x = x0, y = y0, xend = x1, yend = y1),
+               arrow = arrow(length = unit(2.2, "mm"), type = "closed"),
+               colour = "grey35", linewidth = 0.4) +
+  geom_point(data = nodes, aes(x, y, fill = measured),
+             shape = 21, size = 15, stroke = 0.6) +
+  geom_text(data = nodes, aes(x, y, label = name), size = 5) +
+  scale_fill_manual(values = c(`TRUE` = "white", `FALSE` = "grey80"),
+                    guide = "none") +
+  coord_cartesian(xlim = c(-0.3, 4.3), ylim = c(-0.25, 1.4)) +
+  theme_void()
+```
+
+Figure 1 encodes my assumptions. Calendar time (C) affects both promotion and shipment through campaign schedules and seasonal purchasing. Prior promotions (H1) and shipments (H2) precede the journey, may inform targeting, and plausibly predict repeat purchases. Unobserved characteristics (U), such as purchase intent, creditworthiness and marketing-list membership, may drive both targeting and purchasing.
+
+The first-event pathway is excluded from the primary diagram because, when a promotion is the first event, the journey's start is defined by the treatment itself. It is used only in a secondary analysis that excludes these journeys (Section 5.3).
+
+## Identification assumptions
+
+Conditioning on {C, H1, H2} blocks the back-door paths through measured variables, but A ← U → Y remains open [2, 3, 7]. As drawn, the diagram does not identify the effect of A on Y, and the adjusted estimates are causal only if U does not confound A and Y given C, H1 and H2. Section 6 assesses this assumption.
+
+**Consistency.** Observed outcomes must equal potential outcomes under the treatment received [5]. Because `promotion_created` groups different offers, channels and timings into one treatment level, the estimate averages over the promotions Fingerhut actually issued.
+
+**Conditional exchangeability.** Within levels of start month and prior history, early promotion must be independent of potential outcomes. Besides U, this is threatened by first-day activity such as credit applications or browsing, which may prompt targeting and predict purchase but is not in the primary adjustment set. The first-event pathway adjustment partly addresses this.
+
+**Positivity.** Both treatment levels must be possible at every covariate pattern [4]. Estimated propensity scores ranged from 0.08 to 0.72 in both groups, so overlap is good and no weights are extreme.
+
+**Follow-up and censoring.** The export has no administrative end date, so the latest event timestamp serves as the end of observation. Requiring 61 days of follow-up ensures a complete outcome window, unless the export stopped recording some event types early, which I cannot test.
+
+**Landmark selection.** Eligibility uses only information available by the landmark, and only 255 journeys were excluded for shipping on the first day.
+
+# Estimation strategy
+
+## Descriptive comparison
+
+Journeys with an early promotion shipped in 17.97% of cases, compared with 13.05% without, a crude difference of 4.92 percentage points and a crude risk ratio of 1.38 (Table 3). These figures do not adjust for calendar timing or prior history.
+
+```{r crude-results}
+crude <- data.frame(
+  Early_promotion = c("No", "Yes"),
+  Journeys = c(1110870, 545457),
+  Shipped = c(144924, 97992),
+  Not_shipped = c(965946, 447465),
+  Shipment_risk_percent = c(13.05, 17.97)
+)
+kable(crude, digits = 2, format.args = list(big.mark = ","),
+      col.names = c("Early promotion", "Journeys", "Shipped",
+                    "Not shipped", "Shipment risk (%)"),
+      caption = "Unadjusted shipment outcomes by early-promotion status.",
+      booktabs = TRUE)
+```
+
+## Primary calendar-adjusted regression
+
+The primary analysis fits the logistic regression
+$$
+\operatorname{logit} P(Y = 1 \mid A, H_1, H_2, C) = \beta_0 + \beta_A A + \beta_1 H_1 + \beta_2 H_2 + \gamma_{C},
+$$
+where $\gamma_C$ is a start-month intercept. Standard errors are clustered by customer, since 1,656,327 eligible journeys come from 1,594,703 customers. I report effects on the risk scale using marginal standardization [4], predicting each journey's shipment probability with $A$ set to 1 and to 0 and averaging over the eligible population. Confidence intervals use the delta method with the clustered covariance matrix.
+
+```{r primary-adjusted-results}
+primary_results <- data.frame(
+  Measure = c(
+    "Standardized risk: no early promotion",
+    "Standardized risk: early promotion",
+    "Adjusted risk difference",
+    "Adjusted risk ratio",
+    "Early-promotion odds ratio"
+  ),
+  Estimate = c("12.86%", "18.47%", "5.61 pp", "1.437", "1.543"),
+  CI = c("12.79--12.92%", "18.36--18.58%", "5.49--5.74 pp",
+         "1.426--1.448", "1.528--1.557")
+)
+kable(primary_results, col.names = c("Measure", "Estimate", "95% CI"),
+      caption = "Primary calendar-adjusted estimates (customer-clustered 95\\% CIs).",
+      booktabs = TRUE)
+```
+
+Adjustment increased the risk difference from 4.92 to 5.61 percentage points, suggesting that months with more early promotion had lower baseline shipment. Because few journeys have any prior history, calendar month accounts for most of the adjustment.
+
+## Supporting analyses
+
+### First-event pathway adjustment
+
+Journeys whose first event is `promotion_created` are treated by construction and have no untreated counterpart with the same first event. The secondary analysis excludes these 47,065 journeys (2.8% of the cohort) and adds the grouped first-event pathway to the primary model as a rough proxy for how the customer entered the journey. Because the population differs, it targets a related but distinct estimand.
+
+```{r pathway-results}
+pathway_results <- data.frame(
+  Measure = c(
+    "Standardized risk: no early promotion",
+    "Standardized risk: early promotion",
+    "Adjusted risk difference",
+    "Adjusted risk ratio",
+    "Early-promotion odds ratio"
+  ),
+  Estimate = c("13.02%", "18.19%", "5.17 pp", "1.397", "1.551"),
+  CI = c("12.96--13.08%", "18.08--18.30%", "5.04--5.30 pp",
+         "1.386--1.408", "1.535--1.567")
+)
+kable(pathway_results, col.names = c("Measure", "Estimate", "95% CI"),
+      caption = "Secondary calendar- and first-event-pathway-adjusted estimates.",
+      booktabs = TRUE)
+```
+
+The adjusted risk difference was 5.17 percentage points, slightly below the primary estimate.
+
+### Prior journey count
+
+Adding the number of prior journeys (0, 1, 2 or more) left the risk difference unchanged at 5.61 percentage points (95% CI 5.49--5.74). Since 96.3% of eligible journeys have no prior journey and only 1,130 have two or more, this check has limited power.
+
+### Inverse probability weighting
+
+I also estimated each journey's probability of early promotion from the same covariates and applied ATE weights [4]. Agreement with the outcome model provides some reassurance about model specification. Effective sample sizes were 413,809 of 545,457 treated and 1,067,392 of 1,110,870 comparison journeys, and the largest absolute standardized mean difference fell from 0.27 to 0.001 after weighting. Truncating weights at the 1st and 99th percentiles changed little (Table 6). Weighting balances only measured covariates.
+
+```{r iptw-results}
+iptw_results <- data.frame(
+  Analysis = c("Untruncated ATE weights", "Truncated at 1st/99th pct."),
+  Risk_no = c("12.82%", "12.82%"),
+  Risk_yes = c("18.52%", "18.31%"),
+  RD = c("5.70 (5.56--5.84)", "5.49 (5.36--5.62)"),
+  RR = c("1.445 (1.433--1.457)", "1.428 (1.417--1.440)")
+)
+kable(iptw_results,
+      col.names = c("Weights", "Risk: no early", "Risk: early",
+                    "RD, pp (95% CI)", "RR (95% CI)"),
+      caption = "Inverse-probability-weighted estimates.",
+      booktabs = TRUE)
+```
+
+# Sensitivity to unmeasured confounding
+
+The effect is identified only if unmeasured characteristics do not confound early promotion and shipment (Section 4.2). To assess this assumption, I computed E-values [7, 8], the minimum risk-ratio association an unmeasured confounder would need with both treatment and outcome, conditional on measured covariates, to explain away the observed risk ratio. For $RR > 1$, $E = RR + \sqrt{RR(RR - 1)}$.
+
+```{r evalues}
+evalue <- function(rr) rr + sqrt(rr * (rr - 1))
+ev <- data.frame(
+  Analysis = c("Primary (calendar-adjusted)", "First-event pathway",
+               "IPTW, untruncated", "IPTW, truncated"),
+  RR = c(1.437, 1.397, 1.445, 1.428),
+  Lower = c(1.426, 1.386, 1.433, 1.417)
+)
+ev$E_point <- evalue(ev$RR)
+ev$E_ci <- evalue(ev$Lower)
+kable(ev, digits = 2,
+      col.names = c("Analysis", "Risk ratio", "Lower 95% limit",
+                    "E-value (estimate)", "E-value (CI limit)"),
+      caption = "E-values for the adjusted risk ratios.",
+      booktabs = TRUE)
+```
+
+For the primary analysis, a confounder associated with both early promotion and shipment by a risk ratio of 2.23 could explain away the estimate, and one of strength 2.21 could move the confidence interval to include the null. As a benchmark [7], the strongest measured confounder, prior shipment, had month-adjusted risk ratios of 1.24 with early promotion and 1.69 with shipment, while prior promotion was weaker (1.09 and 1.02). An unmeasured confounder would need to be considerably stronger than prior shipment on both dimensions. Such a confounder is plausible, however, since Fingerhut likely targets promotions using credit and engagement data absent from the export, so the estimate is not robust to every form of targeting.
+
+## Searching for interventional data
+
+The project handout notes that the export may contain a promotion given to everyone [1], which would assign treatment independently of customer characteristics [6]. I searched for such days (scripts \texttt{03\_check\_interventional\_data.R} and \texttt{03b\_campaign\_quasi\_experiment.R}).
+
+Promotions are concentrated in ten mass campaigns between March 2021 and May 2022, each reaching at least 100,000 journeys and at least 97% of journeys with an event that day. The largest, on 1 February 2022, reached 487,381 journeys. These campaigns were not universal. Among open journeys (started earlier, not yet shipped, and active in the preceding 60 days), the share promoted ranged from 34% to 88%, so Fingerhut selected recipients.
+
+A campaign could still create variation in early promotion. A journey starting in the 24 hours before a campaign would receive its promotion on the first day, while one starting 24--48 hours before would receive it on the second day, with assignment depending only on start time (Table 8).
+
+```{r campaign-design}
+campaign <- data.frame(
+  Group = c("Started 0--24 h before campaign", "Started 24--48 h before campaign"),
+  Journeys = c(17278, 18682),
+  Early = c(29.66, 27.94),
+  Shipped = c(16.95, 16.29)
+)
+kable(campaign, digits = 2, format.args = list(big.mark = ","),
+      col.names = c("Start time relative to campaign", "Eligible journeys",
+                    "Early promotion (%)", "Shipment (%)"),
+      caption = "Eligible journeys starting shortly before the ten mass campaigns.",
+      booktabs = TRUE, escape = FALSE)
+```
+
+The two groups had nearly identical first-event distributions, but campaigns rarely reached new journeys. Early promotion rates were 29.7% and 27.9%, a difference of only 1.7 percentage points, so start time barely shifts treatment and the shipment difference (0.65 percentage points, 95% CI $-0.12$ to 1.42) is uninformative. The export therefore contains no blanket intervention for the landmark population, though the campaigns are a major source of the later promotions received by 60.5% of the comparison group.
+
+# Results interpretation and limitations
+
+## Main findings
+
+Across all specifications, early promotion was associated with higher shipment over the following 60 days. The primary standardized risks were 18.47% and 12.86%, a risk difference of 5.61 percentage points (95% CI 5.49--5.74) and a risk ratio of 1.44, and supporting analyses gave differences between 5.2 and 5.7 percentage points. The narrow intervals reflect sampling uncertainty only, which is small relative to the uncertainty from unmeasured confounding.
+
+The estimates are consistent with a causal effect of early promotion, but the design supports this interpretation only under assumptions I cannot verify. The estimates were stable across adjustment sets, so the measured covariates do not account for the association. Because every specification adjusts for the same limited set of variables, however, this stability says nothing about confounders that were not measured.
+
+## Limitations
+
+*Unmeasured confounding.* The export contains no customer attributes, and purchase intent, creditworthiness or targeting criteria could affect both promotion and shipment. The E-values quantify, but cannot rule out, this bias.
+
+*Early activity.* First-day behaviour before a promotion is not in the primary adjustment set, so the estimate may partly reflect responsive targeting.
+
+*Measurement of treatment.* `promotion_created` records issuance, not receipt, and does not distinguish promotion types.
+
+*Crossover.* Most comparison journeys were promoted later, so the estimate concerns early versus usual later promotion, not promotion versus none.
+
+*Journey reconstruction.* Treating each account--customer pair as one journey may merge separate episodes, though only the first 61 days of each pair enter the analysis.
+
+*Follow-up.* The latest event timestamp proxies the end of observation, and all 322,949 shipments are timestamped at midnight UTC, so shipment timing is resolved only to the day.
+
+*Generalizability.* The estimand applies to landmark-eligible journeys in this period and may not transfer to other periods or promotion strategies.
+
+# Conclusion
+
+Among Fingerhut journeys with complete follow-up and no first-day shipment, a promotion in the first 24 hours was associated with a 5.6 percentage point (roughly 44%) increase in 60-day shipment probability, and this association was stable across adjustment sets and estimators. A causal reading requires that promotion targeting is not driven by unrecorded customer characteristics strongly related to purchasing. The analysis supports early promotion as a promising lever but does not establish that promotions cause shipment, which would require randomized early promotion or data on Fingerhut's targeting criteria.
+
+# References
+
+1. STATS 420, Fall 2026. *Course Project: Instructions and Options*, pp. 1--2 (Option A). Fingerhut customer journey export and event dictionary.
+2. He, H. *Discussion of Lecture 2: d-Separation*, pp. 4--7, 11, 24. Paths, colliders and the d-separation rule.
+3. Plečko, D. *Lecture 3: Identification of Causal Effects*, pp. 36--37, back-door criterion and adjustment theorem. *Lecture 3 vignette: Identification and Non-Identification*, §1.1 and §2, the adjustment functional and non-identifiability under hidden confounding.
+4. Plečko, D. *Lecture 4: Estimation of Causal Effects Based on the Back-door Criterion*, pp. 8--12, 18--19, inverse propensity weighting, positivity and regression-based estimation. *Lecture 4 vignette: Causal Effect Estimation: The Obesity Paradox*, §2, §4 and §5.2, crude comparison, IPW and logistic outcome regression with standardization.
+5. Plečko, D. *Lecture 6: Counterfactuals*, pp. 27--29. Consistency.
+6. Plečko, D. *Lecture 8: Causal Effect Heterogeneity & Estimation from Interventional Data*, pp. 17--19. Identification and estimation with interventional data.
+7. Plečko, D. *Lecture 10: Unobserved Confounding*, pp. 3, 15, 18--23, unobserved confounding, sensitivity parameters and the E-value. *Lecture 10 vignette: Sensitivity to Unobserved Confounding*, §1.1--1.2, E-value and benchmarking against observed covariates.
+8. VanderWeele, T. J. and Ding, P. (2017). Sensitivity analysis in observational research: introducing the E-value. *Annals of Internal Medicine*, 167(4), 268--274.
+
+\newpage
+
+# Appendix
+
+## Reproducibility
+
+All code is available at \url{https://github.com/ethanbiddle/stats420-fingerhut-early-promotion}. The analysis uses R 4.5.1 with duckdb 2.0.1, dplyr 1.2.1, sandwich 3.1.3 and lmtest. To reproduce, set the environment variable `FINGERHUT_DATA` to the location of the event-log export and run `run_all.R` from the repository root. Aggregate result tables are written to `output/tables/`. Raw and journey-level customer data are not included in the repository.
+
+## Contribution statement
+
+I used instructor-approved AI assistance to audit code, adapt and run analyses, verify results, and draft and edit the report.
